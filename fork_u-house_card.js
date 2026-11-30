@@ -1,5 +1,6 @@
 /**
- * Fork_U-House_Card v12.0 (AI Storyteller Edition) - release 1.666.2
+ * Fork_U-House_Card v12.0 (AI Storyteller Edition) - release 1.666.3
+ * * BATTERY: Canvas capped at 30 FPS on touch screens (60 elsewhere) at the same motion speed; stops off screen, on a hidden page and when nothing is drawn; badges rebuilt only when a card entity changes; gaming lights idle while gaming mode is off.
  * * FIX: Current rain rate from precipitation_entity (weather entities have no precipitation attribute); 0 stays 0.
  * * FEATURE: Long, descriptive, "AI-like" status messages with context & reasoning.
  * * FEATURE: Pollen support restored & integrated into advice logic.
@@ -111,6 +112,14 @@ class ForkUHouseCard extends HTMLElement {
       this._lightningTimer = 0;
       this._flashOpacity = 0;
       this._lightningBolt = null;
+
+      // Battery: frame cap, visibility, change detection
+      this._lastFrameTs = 0;
+      this._k = 1;
+      this._onScreen = true;
+      this._io = null;
+      this._sig = '';
+      this._onVis = () => this._kick();
     }
   
     static getStubConfig() {
@@ -140,6 +149,7 @@ class ForkUHouseCard extends HTMLElement {
       if (!config.rooms || !Array.isArray(config.rooms)) throw new Error("Missing 'rooms' list.");
       this._config = config;
       this._lang = config.language || 'en';
+      this._sig = '';
       this._render();
     }
   
@@ -155,18 +165,83 @@ class ForkUHouseCard extends HTMLElement {
     }
   
     connectedCallback() {
-      if (this.shadowRoot && !this._resizeObserver) {
-          const card = this.shadowRoot.querySelector('.card');
-          if (card) {
-              this._resizeObserver = new ResizeObserver(() => this._resizeCanvas());
-              this._resizeObserver.observe(card);
-          }
+      const card = this.shadowRoot ? this.shadowRoot.querySelector('.card') : null;
+      if (card && card !== this._observedCard) {
+          // _render() made a new card: observe the new one
+          if (this._resizeObserver) { this._resizeObserver.disconnect(); this._resizeObserver = null; }
+          if (this._io) { this._io.disconnect(); this._io = null; }
+          this._observedCard = card;
       }
+      if (card && !this._resizeObserver) {
+          this._resizeObserver = new ResizeObserver(() => this._resizeCanvas());
+          this._resizeObserver.observe(card);
+      }
+      if (card && !this._io && 'IntersectionObserver' in window) {
+          this._io = new IntersectionObserver(entries => {
+              this._onScreen = entries.some(e => e.isIntersecting);
+              this._kick();
+          });
+          this._io.observe(card);
+      }
+      document.removeEventListener('visibilitychange', this._onVis);
+      document.addEventListener('visibilitychange', this._onVis);
+      this._kick();
     }
   
     disconnectedCallback() {
-      if (this._resizeObserver) this._resizeObserver.disconnect();
+      if (this._resizeObserver) { this._resizeObserver.disconnect(); this._resizeObserver = null; }
+      if (this._io) { this._io.disconnect(); this._io = null; }
+      this._observedCard = null;
+      document.removeEventListener('visibilitychange', this._onVis);
+      this._stopLoop();
+    }
+
+    // --- Battery: run the canvas loop only when it is seen and has something to draw ---
+    _canRun() {
+      return this.isConnected && this._onScreen && document.visibilityState !== 'hidden';
+    }
+
+    _needsAnimation() {
+      if (!this._hass || !this._config || !this._ctx) return false;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+      if (this._flashOpacity > 0) return true;
+      const wEnt = this._config.weather_entity;
+      const wState = this._config.test_weather_state || (wEnt ? this._hass.states[wEnt]?.state : "");
+      const isNight = this._hass.states[this._config.sun_entity || 'sun.sun']?.state === 'below_horizon';
+      const coverage = this._getCloudCoverage();
+      if (isNight && coverage < 80) return true;
+      if (wState === 'fog' || (isNight && ['rainy','cloudy'].includes(wState))) return true;
+      if ((wState && !['clear-night','sunny'].includes(wState)) || coverage > 20) return true;
+      return ['rainy','pouring','lightning','lightning-rainy','snowy','snowy-rainy'].includes(wState);
+    }
+
+    _stopLoop() {
       if (this._animationFrame) cancelAnimationFrame(this._animationFrame);
+      this._animationFrame = null;
+    }
+
+    _kick() {
+      if (this._canRun() && this._needsAnimation()) {
+        if (!this._animationFrame) {
+          if (!this._starsReady) { this._initStars(); this._starsReady = true; }
+          this._lastFrameTs = 0;
+          this._animationFrame = requestAnimationFrame(t => this._animate(t));
+        }
+      } else {
+        this._stopLoop();
+        if (this._ctx && this._canRun()) this._ctx.clearRect(0, 0, this._canvas.width, this._canvas.height);
+      }
+    }
+
+    _fpsCap() {
+      return (('ontouchstart' in window) || navigator.maxTouchPoints > 0) ? 30 : 60;
+    }
+
+    _stateSig() {
+      const c = this._config, st = this._hass.states;
+      const ids = [c.weather_entity, c.sun_entity || 'sun.sun', c.season_entity, c.cloud_coverage_entity, c.aqi_entity, c.pollen_entity,
+        c.uv_entity, c.wind_speed_entity, c.wind_direction_entity, c.precipitation_entity, c.party_mode_entity, ...(c.rooms || []).map(r => r.entity)];
+      return new Date().toDateString() + '|' + (c.test_weather_state || '') + '|' + ids.map(id => (id && st[id]) ? st[id].last_updated : '-').join('|');
     }
 
      // --- NOWA LOGIKA WYBORU OBRAZKA ---
@@ -232,6 +307,9 @@ class ForkUHouseCard extends HTMLElement {
     // --- DATA LOGIC ---
     _updateData() {
       if (!this._hass || !this.shadowRoot.querySelector('.card')) return;
+      const sig = this._stateSig();
+      if (sig === this._sig) { this._kick(); return; }
+      this._sig = sig;
 
       // --- AKTUALIZACJA TŁA (DYNAMICZNA) ---
       const newImage = this._calculateImage();
@@ -268,10 +346,7 @@ class ForkUHouseCard extends HTMLElement {
       this._generateAIStatus(median);
   
       // Animation Loop
-      if (!this._animationFrame && this._canvas) {
-        this._initStars();
-        this._animate();
-      }
+      if (this._canvas) this._kick();
     }
   
     _updateBadges(rooms) {
@@ -506,6 +581,11 @@ class ForkUHouseCard extends HTMLElement {
               z-index: 2; pointer-events: none; opacity: 0; transition: opacity 1.5s ease;
           }
           .card.gaming-active .ambient-layer { opacity: 1; }
+          /* Battery: the blobs only move while gaming mode shows them */
+          .ambient-layer { visibility: hidden; transition: opacity 1.5s ease, visibility 0s linear 1.5s; }
+          .card.gaming-active .ambient-layer { visibility: visible; transition: opacity 1.5s ease, visibility 0s; }
+          .card:not(.gaming-active) .ambient-light { animation-play-state: paused; }
+          @media (prefers-reduced-motion: reduce) { .ambient-light { animation: none; } }
           
           .ambient-light {
              position: absolute; border-radius: 50%; filter: blur(70px);
@@ -637,8 +717,17 @@ class ForkUHouseCard extends HTMLElement {
         }
     }
 
-    _animate() {
-      if (!this._ctx) return;
+    _animate(ts) {
+      this._animationFrame = null;
+      if (!this._ctx || !this._canRun() || !this._needsAnimation()) { this._kick(); return; }
+      const cap = this._fpsCap();
+      if (this._lastFrameTs && ts - this._lastFrameTs < 1000 / cap - 3) {
+        this._animationFrame = requestAnimationFrame(t => this._animate(t));
+        return;
+      }
+      // k = frames of 60 fps that passed; motion below is scaled by it, so speeds match the old 60 fps look
+      this._k = this._lastFrameTs ? Math.min((ts - this._lastFrameTs) / (1000 / 60), 4) : 1;
+      this._lastFrameTs = ts;
       
       const wEnt = this._config.weather_entity;
       let wState = this._config.test_weather_state || (wEnt ? this._hass.states[wEnt]?.state : "");
@@ -669,10 +758,10 @@ class ForkUHouseCard extends HTMLElement {
       if (this._flashOpacity > 0) {
           this._ctx.fillStyle = `rgba(255, 255, 255, ${this._flashOpacity})`;
           this._ctx.fillRect(0,0, this._canvas.width, this._canvas.height);
-          this._flashOpacity -= 0.05;
+          this._flashOpacity -= 0.05 * this._k;
       }
 
-      this._animationFrame = requestAnimationFrame(() => this._animate());
+      this._animationFrame = requestAnimationFrame(t => this._animate(t));
     }
 
     _drawStars(coverage) {
@@ -700,7 +789,7 @@ class ForkUHouseCard extends HTMLElement {
         }
         
         this._fogParticles.forEach(f => {
-            f.x += f.speed * (speed * 0.5);
+            f.x += f.speed * (speed * 0.5) * this._k;
             if (f.x > this._canvas.width + 100) f.x = -100;
             
             const g = this._ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.radius);
@@ -722,7 +811,7 @@ class ForkUHouseCard extends HTMLElement {
         }
         if (this._clouds.length > target) this._clouds.pop();
         this._clouds.forEach((cloud, index) => {
-            cloud.x += baseSpeed * 0.3 * dirX; 
+            cloud.x += baseSpeed * 0.3 * dirX * this._k; 
             if ((dirX > 0 && cloud.x > this._canvas.width + 200) || (dirX < 0 && cloud.x < -200)) { this._clouds.splice(index, 1); return; }
             this._ctx.save(); this._ctx.translate(cloud.x, cloud.y); this._ctx.scale(cloud.scale, cloud.scale);
             cloud.puffs.forEach(puff => {
@@ -740,34 +829,34 @@ class ForkUHouseCard extends HTMLElement {
     }
 
     _drawRain(intensity, windDirX, windSpeed) {
-      if (this._particles.length < 150 * intensity) this._particles.push({ x: Math.random() * this._canvas.width, y: -20, speed: 15 + windSpeed, length: 15 + Math.random() * 10 });
+      for (let n = Math.max(1, Math.round(this._k)); n > 0 && this._particles.length < 150 * intensity; n--) this._particles.push({ x: Math.random() * this._canvas.width, y: -20, speed: 15 + windSpeed, length: 15 + Math.random() * 10 });
       this._ctx.strokeStyle = 'rgba(174, 194, 224, 0.6)'; this._ctx.lineWidth = 1; this._ctx.beginPath();
       const angleX = windDirX * (windSpeed * 1.5);
       for (let i = 0; i < this._particles.length; i++) {
           const p = this._particles[i];
           this._ctx.moveTo(p.x, p.y); this._ctx.lineTo(p.x + angleX, p.y + p.length);
-          p.y += p.speed; p.x += angleX;
+          p.y += p.speed * this._k; p.x += angleX * this._k;
           if (p.y > this._canvas.height || p.x > this._canvas.width + 50 || p.x < -50) { this._particles.splice(i, 1); i--; }
       }
       this._ctx.stroke();
     }
 
     _drawSnow(windDirX, windSpeed) {
-      if (this._particles.length < 100) this._particles.push({ x: Math.random() * this._canvas.width, y: -10, speed: 1 + Math.random(), radius: 1.5 + Math.random() });
+      for (let n = Math.max(1, Math.round(this._k)); n > 0 && this._particles.length < 100; n--) this._particles.push({ x: Math.random() * this._canvas.width, y: -10, speed: 1 + Math.random(), radius: 1.5 + Math.random() });
       this._ctx.fillStyle = 'rgba(255, 255, 255, 0.8)'; this._ctx.beginPath();
       for (let i = 0; i < this._particles.length; i++) {
           const p = this._particles[i];
           this._ctx.moveTo(p.x, p.y); this._ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-          p.y += p.speed; p.x += (Math.sin(p.y * 0.03) * 0.5) + (windDirX * windSpeed * 0.5);
+          p.y += p.speed * this._k; p.x += ((Math.sin(p.y * 0.03) * 0.5) + (windDirX * windSpeed * 0.5)) * this._k;
           if (p.y > this._canvas.height || p.x > this._canvas.width + 50 || p.x < -50) { this._particles.splice(i, 1); i--; }
       }
       this._ctx.fill();
     }
     
     _handleLightning() {
-        this._lightningTimer++;
-        if (this._lightningTimer > 200 && Math.random() > 0.98) { this._triggerLightning(); this._lightningTimer = 0; }
-        if (this._lightningBolt && this._lightningBolt.life > 0) { this._drawBolt(this._lightningBolt); this._lightningBolt.life--; }
+        this._lightningTimer += this._k;
+        if (this._lightningTimer > 200 && Math.random() > 1 - 0.02 * this._k) { this._triggerLightning(); this._lightningTimer = 0; }
+        if (this._lightningBolt && this._lightningBolt.life > 0) { this._drawBolt(this._lightningBolt); this._lightningBolt.life -= this._k; }
     }
     _triggerLightning() {
         const startX = Math.random() * this._canvas.width; const path = [{x: startX, y: 0}]; let currX = startX, currY = 0;
