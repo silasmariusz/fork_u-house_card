@@ -90,7 +90,7 @@ Draw an igloo on the plot, a snowman draped with colorful fairy lights (light re
 * **🎮 Gaming Ambient Mode:** A toggleable immersive mode that overlays soft, floating ambient lights (Magenta/Cyan/Purple) over the house image.
 * **🌡️ Room Badges:** Positionable temperature badges for specific rooms overlaid on your house image.
 * **🌍 Multi-language:** Built-in support for **English** and **Polish** (configurable).
-* **🔋 Battery friendly:** The weather canvas draws at most 30 frames per second on touch screens (60 on a computer) with the same motion speed. It stops when the card is off screen, the page is hidden or there is nothing to draw. Badges and the status line are rebuilt only when one of the card's entities changes, and the gaming lights stay still while gaming mode is off.
+* **🔋 Battery friendly:** The weather canvas draws at most 30 frames per second on touch screens (60 on a computer) with the same motion speed: 30 with rain, snow, lightning or strong wind, 20 for stars, clouds and fog, which then move less than a pixel per frame. It draws on the same display refresh as the full-screen weather effect of fork_u-weather_aware_2, so the screen is redrawn once for both. It stops when the card is off screen, the page is hidden or there is nothing to draw. Badges and the status line are rebuilt only when one of the card's entities changes, and the gaming lights stay still while gaming mode is off.
 
 ## 📥 Installation
 
