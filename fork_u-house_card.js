@@ -1,6 +1,6 @@
 /**
  * Fork_U-House_Card v12.0 (AI Storyteller Edition) - release 1.666.4
- * * BATTERY: The canvas draws on the same display refresh as the full-screen weather effect (fork_u-weather_aware_2 v3.0.4), so the screen is redrawn once for both; on touch screens 20 FPS for stars, clouds and fog (30 FPS with rain, snow, lightning or wind above about 16 km/h).
+ * * BATTERY: The canvas picks its frames from the same wall-clock grid as the full-screen weather effect (fork_u-weather_aware_2 v3.0.4), so both draw on the same display refreshes; on touch screens 20 FPS for stars, clouds and fog (30 FPS with rain, snow, lightning or wind above about 16 km/h).
  * * BATTERY: Canvas capped at 30 FPS on touch screens (60 elsewhere) at the same motion speed; stops off screen, on a hidden page and when nothing is drawn; badges rebuilt only when a card entity changes; gaming lights idle while gaming mode is off.
  * * FIX: Current rain rate from precipitation_entity (weather entities have no precipitation attribute); 0 stays 0.
  * * FEATURE: Long, descriptive, "AI-like" status messages with context & reasoning.
@@ -11,7 +11,7 @@
 
 // Frame clock: the same algorithm as src/utils/frame-clock.js of fork_u-weather_aware_2. Loops that use it
 // with the same fps draw on the same display refresh (a grid in wall-clock time), so the house card and
-// the full-screen weather effect make the screen redraw once, not twice.
+// the full-screen weather effect draw on the same refreshes instead of separate ones.
 const TAU = Math.PI * 2;
 
 class FrameClock {
