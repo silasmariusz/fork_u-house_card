@@ -1,5 +1,6 @@
 /**
- * Fork_U-House_Card v12.0 (AI Storyteller Edition) - release 1.666.3
+ * Fork_U-House_Card v12.0 (AI Storyteller Edition) - release 1.666.4
+ * * BATTERY: The canvas picks its frames from the same wall-clock grid as the full-screen weather effect (fork_u-weather_aware_2 v3.0.4), so both draw on the same display refreshes; on touch screens 20 FPS for stars, clouds and fog (30 FPS with rain, snow, lightning or wind above about 16 km/h).
  * * BATTERY: Canvas capped at 30 FPS on touch screens (60 elsewhere) at the same motion speed; stops off screen, on a hidden page and when nothing is drawn; badges rebuilt only when a card entity changes; gaming lights idle while gaming mode is off.
  * * FIX: Current rain rate from precipitation_entity (weather entities have no precipitation attribute); 0 stays 0.
  * * FEATURE: Long, descriptive, "AI-like" status messages with context & reasoning.
@@ -7,6 +8,48 @@
  * * FEATURE: Wind Chill logic (Wind + Cold temp = specific advice).
  * * VISUALS: Prism Classic (Stars, Fog, No-Glow Rain) + Gaming Ambient Mode.
  */
+
+// Frame clock: the same algorithm as src/utils/frame-clock.js of fork_u-weather_aware_2. Loops that use it
+// with the same fps draw on the same display refresh (a grid in wall-clock time), so the house card and
+// the full-screen weather effect draw on the same refreshes instead of separate ones.
+const TAU = Math.PI * 2;
+
+class FrameClock {
+  constructor() {
+    this.vsync = 1000 / 60; // refresh interval, measured from rAF times
+    this.blockMin = Infinity;
+    this.blockN = 0;
+    this.prevTs = 0;
+    this.cx = 0; // running circular mean of the refresh phase
+    this.cy = 0;
+    this.nextK = -Infinity;
+  }
+
+  /** True when the refresh at rAF time `ts` is on the grid for `fps`. Call once per rAF. */
+  due(ts, fps) {
+    if (this.prevTs) {
+      const d = ts - this.prevTs;
+      if (d > 3 && d < this.blockMin) this.blockMin = d;
+      if (++this.blockN >= 60) {
+        if (this.blockMin >= 4 && this.blockMin <= 50) this.vsync = this.blockMin;
+        this.blockMin = Infinity;
+        this.blockN = 0;
+      }
+    }
+    this.prevTs = ts;
+    const vs = this.vsync;
+    const abs = ((typeof performance !== 'undefined' && performance.timeOrigin) || 0) + ts;
+    const a = ((abs % vs) / vs) * TAU;
+    this.cx = this.cx * 0.9 + Math.cos(a);
+    this.cy = this.cy * 0.9 + Math.sin(a);
+    const phase = (((Math.atan2(this.cy, this.cx) / TAU) + 1) % 1) * vs;
+    const k = Math.round((abs - phase) / vs); // index of this refresh, the same in every loop
+    const m = Math.max(1, Math.round(1000 / fps / vs)); // draw on every m-th refresh
+    if (k < this.nextK && this.nextK - k <= m) return false;
+    this.nextK = (Math.floor(k / m) + 1) * m;
+    return true;
+  }
+}
 
 const TRANSLATIONS = {
     en: {
@@ -115,6 +158,7 @@ class ForkUHouseCard extends HTMLElement {
 
       // Battery: frame cap, visibility, change detection
       this._lastFrameTs = 0;
+      this._frameClock = new FrameClock();
       this._k = 1;
       this._onScreen = true;
       this._io = null;
@@ -233,8 +277,14 @@ class ForkUHouseCard extends HTMLElement {
       }
     }
 
-    _fpsCap() {
-      return (('ontouchstart' in window) || navigator.maxTouchPoints > 0) ? 30 : 60;
+    // Touch screens: 30 fps while rain, snow or lightning falls; 20 fps for stars, clouds and fog, which
+    // move less than a pixel per frame at 20 fps up to about 16 km/h of wind (30 fps above). The full-screen
+    // weather effect uses the same 30/20 rule. Elsewhere 60 fps.
+    _fpsCap(wState, moveSpeed) {
+      if (!(('ontouchstart' in window) || navigator.maxTouchPoints > 0)) return 60;
+      const fast = ['rainy', 'pouring', 'lightning', 'lightning-rainy', 'snowy', 'snowy-rainy'].includes(wState) ||
+        this._flashOpacity > 0 || (this._lightningBolt && this._lightningBolt.life > 0) || moveSpeed > 1.1;
+      return fast ? 30 : 20;
     }
 
     _stateSig() {
@@ -720,20 +770,19 @@ class ForkUHouseCard extends HTMLElement {
     _animate(ts) {
       this._animationFrame = null;
       if (!this._ctx || !this._canRun() || !this._needsAnimation()) { this._kick(); return; }
-      const cap = this._fpsCap();
-      if (this._lastFrameTs && ts - this._lastFrameTs < 1000 / cap - 3) {
+      const wEnt = this._config.weather_entity;
+      let wState = this._config.test_weather_state || (wEnt ? this._hass.states[wEnt]?.state : "");
+      const { speed, bearing } = this._getWindData();
+      const windDirX = (bearing > 180 || bearing < 0) ? -1 : 1;
+      let moveSpeed = speed / 15; if (moveSpeed < 0.2) moveSpeed = 0.2; if (moveSpeed > 6) moveSpeed = 6;
+
+      if (!this._frameClock.due(ts, this._fpsCap(wState, moveSpeed))) {
         this._animationFrame = requestAnimationFrame(t => this._animate(t));
         return;
       }
       // k = frames of 60 fps that passed; motion below is scaled by it, so speeds match the old 60 fps look
       this._k = this._lastFrameTs ? Math.min((ts - this._lastFrameTs) / (1000 / 60), 4) : 1;
       this._lastFrameTs = ts;
-      
-      const wEnt = this._config.weather_entity;
-      let wState = this._config.test_weather_state || (wEnt ? this._hass.states[wEnt]?.state : "");
-      const { speed, bearing } = this._getWindData();
-      const windDirX = (bearing > 180 || bearing < 0) ? -1 : 1;
-      let moveSpeed = speed / 15; if (moveSpeed < 0.2) moveSpeed = 0.2; if (moveSpeed > 6) moveSpeed = 6;
       
       const sunEnt = this._config.sun_entity || 'sun.sun';
       const isNight = this._hass.states[sunEnt]?.state === 'below_horizon';
